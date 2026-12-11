@@ -1,0 +1,327 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage[utf8]{inputenc}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{figures/}}
+
+% Draft-only marker for values that are still being computed. Must not appear in FINAL_PAPER_2.
+
+% Author cells: name / italic affiliation / e-mail, centred, top-aligned (same macro as the first paper)
+\newcommand{\authcell}[3]{\parbox[t]{0.46\textwidth}{\centering\small #1\\[0.4ex]{\itshape #2}\\ #3}}
+
+\begin{document}
+
+\title{Knowing When Not to Grade: Abstention, Conformal Grade Sets and Input Refusal for Knee Osteoarthritis and Scoliosis Screening from Radiographs}
+
+\author{
+\authcell{Avinash Changdev Taskar}{Assistant Professor\\ Department of Computer Science and Engineering\\ Sandip University, Nashik}{avinash.taskar@sandipuniversity.edu.in}\hfill%
+\authcell{Vaishnavi Suresh Valecha}{Department of Computer Science\\ Sandip University}{vaishnavivalecha726@gmail.com}\\[2.2ex]
+\authcell{Aditya Vijay Savkar}{Department of Computer Science\\ Sandip University}{adityasavkar2808@gmail.com}\hfill%
+\authcell{Aman Lovekush Mourya}{Department of Computer Science\\ Sandip University}{elysiumchronicles@gmail.com}
+}
+
+\maketitle
+
+\begin{abstract}
+A grading network returns a grade for whatever it is given: a doubtful knee, a hand radiograph or a holiday photograph all leave with a Kellgren--Lawrence (KL) grade and a confident-looking score. We study, on a CPU-served screening system for knee osteoarthritis and scoliosis, the three places where such a system should decline to answer, and we measure each with every choice made on validation data and the test data scored once. \emph{First}, we retrain the knee branch at 384~pixels with six modern networks and let a greedy procedure choose the served ensemble on the validation split from fifteen candidates. The three-network result reaches 69.0\% five-class accuracy and a quadratic-weighted $\kappa$ of 0.83 on the 1,656-image test split, but its advantage over a pre-declared nine-network ensemble (67.6\%) is not significant (McNemar $p=0.16$), and re-running the selection on resampled validation data shows that which networks are chosen is unstable while the accuracy obtained is not. \emph{Second}, abstaining on the least confident fifth of knees, with the threshold fixed on validation data, raises exact-grade accuracy to 77.3\% and the accuracy of the osteoarthritis present/absent decision from 86.5\% to 93.0\%; about two thirds of the abstentions fall on KL~1 and KL~2, the grades on which readers also disagree. \emph{Third}, split-conformal grade sets with a 90\% target cover the true grade for 91.9\% of test knees with 1.76 grades per set, and an ordinal variant keeps every set contiguous. For the spine branch, agreement between two output heads and the distance of the predicted Cobb angle from a band boundary identify the unreliable band assignments. \emph{Finally}, a cascade of input checks is measured layer by layer on 484 web images that no grading network was trained on: a nearest-neighbour scope gate alone still grades 52 of 425 out-of-scope images, most of them lateral spine films, and the complete cascade grades none; with the one layer that had seen these images re-fitted out of fold, ten are graded. The price is paid by good inputs: the same cascade refuses 10.9\% of real in-scope spine films. We state for each result where the evidence stops.
+\end{abstract}
+
+\begin{IEEEkeywords}
+selective prediction, conformal prediction, out-of-distribution detection, model calibration, ensemble selection, knee osteoarthritis, Kellgren--Lawrence grading, scoliosis, radiography
+\end{IEEEkeywords}
+
+\section{Introduction}
+Automated grading of musculoskeletal radiographs has reached the point where the best published networks agree with expert readers about as well as the readers agree with one another. For knee osteoarthritis (OA) on the Kellgren--Lawrence (KL) scale~\cite{kellgren1957}, five-class accuracies between roughly 65\% and 77\% are reported on images from the Osteoarthritis Initiative~\cite{tiulpin2018,chen2019,pi2023}; for scoliosis, a recent meta-analysis places the mean absolute error of automated Cobb-angle measurement near three degrees~\cite{zhu2025meta}. These figures are averages over curated test sets. They say little about the single case in front of a clinician, and nothing about what the software does when the uploaded file is not the kind of image it was built for.
+
+Both questions matter once a model is served. A softmax output is not a probability of being right unless it has been calibrated~\cite{guo2017calibration}, it stays high on inputs far from the training data~\cite{hendrycks2017baseline}, and performance measured at one site does not carry over to another unchanged~\cite{zech2018generalization}. Reviews of clinical deployment name exactly these gaps---uncertainty that is not communicated and inputs outside the intended use---among the reasons why accurate models fail to help~\cite{kelly2019challenges}. A screening tool that grades every upload, however accurate on its benchmark, will sooner or later grade a hand as a spine.
+
+This paper is about declining to answer. Our starting point is OrthoScan~AI, a two-branch pipeline that routes a radiograph to a knee or a spine network and reports a KL grade or a Cobb severity band on an ordinary CPU; its design, training recipe and benchmark results are described in a companion manuscript~\cite{orthoscan2026} and are not repeated here. That work closed with a system that answered every input and reported uncertainty only as a number beside the grade. Here we ask three questions it left open, and we answer each with measurements in which every decision is taken on validation data and the test data are scored once.
+
+\begin{enumerate}
+  \item \textbf{Which networks should be served, and how much should the choice be trusted?} We train six further knee networks at higher resolution and select the served ensemble from fifteen candidates by validation accuracy alone. We then show how fragile that selection is---a tie-breaking rule changes the ensemble from three members to five---and how stable the resulting accuracy nevertheless is.
+  \item \textbf{When should a gradable image not be graded?} We evaluate confidence-thresholded abstention for the five-class grade and for the binary OA decision, split-conformal grade sets with three score functions, including one that keeps sets contiguous on the ordinal scale, and two abstention signals for the spine branch.
+  \item \textbf{When should an image not be graded at all?} We describe a cascade of five input checks and measure, layer by layer, how many of 425 out-of-scope web images are still graded and how many in-scope films are turned away, including an out-of-fold re-fit of the one layer that had seen the web images.
+\end{enumerate}
+
+None of the three is a new algorithm. The contribution is an end-to-end, honestly bounded account of how standard tools behave on one served system, with the negative results kept: the selected ensemble is not significantly better than the pre-declared one, calibration by temperature scaling helps the ensembles in the opposite direction from the single network, the scope gate on its own is not sufficient, and coverage guarantees hold on average but not for every grade.
+
+\section{Related Work}
+\subsection{Automated KL and Cobb grading}
+Tiulpin~\emph{et~al.}~\cite{tiulpin2018} and Chen~\emph{et~al.}~\cite{chen2019} established the convolutional baselines for KL grading, the latter together with the public split used here; Thomas~\emph{et~al.}~\cite{thomas2020knee} showed that a network can match the agreement of musculoskeletal radiologists on a held-out set, and Pi~\emph{et~al.}~\cite{pi2023} report the highest accuracy on the public split with an ensemble. For the spine, pooled evidence~\cite{zhu2025meta} and a multi-centre study~\cite{multicentre2025} agree that most errors of automated measurement fall between adjacent severity categories. All of these works report performance over every test image. We keep their metrics and ask what changes when the system is allowed to pass.
+
+\subsection{Abstention and set-valued prediction}
+The option to reject is as old as statistical pattern recognition: Chow~\cite{chow1970reject} derived the optimal trade-off between error and rejection when posterior probabilities are known. For deep networks, Geifman and El-Yaniv~\cite{geifman2017selective} proposed selecting a confidence threshold that guarantees a target risk with high probability, and later introduced the area under the risk--coverage curve as a summary~\cite{geifman2019aurc}. In medical imaging, Leibig~\emph{et~al.}~\cite{leibig2017uncertainty} showed that referring the least certain retinal images to a human improves the accuracy on the remainder, and Kompa~\emph{et~al.}~\cite{kompa2021secondopinion} argue that communicating uncertainty, including saying ``I do not know'', should be a requirement rather than an extra. Learning-to-defer methods train the deferral rule jointly with the classifier~\cite{mozannar2020defer}, and a deferral system built on top of existing diagnostic models has been validated on screening data~\cite{dvijotham2023codoc}.
+
+Conformal prediction replaces the single answer by a set that contains the truth with a chosen probability under exchangeability. The least-ambiguous sets of Sadinle~\emph{et~al.}~\cite{sadinle2019lac} are the smallest on average; the adaptive sets of Romano~\emph{et~al.}~\cite{romano2020aps} trade size for more even coverage; Angelopoulos and Bates~\cite{angelopoulos2021gentle} give a practical overview. Two applications are close to ours: Lu~\emph{et~al.}~\cite{lu2022ordinalconformal} construct contiguous sets for ordinal disease-severity ratings of spinal stenosis, and Olsson~\emph{et~al.}~\cite{olsson2022conformalpath} use conformal sets to flag unreliable predictions in digital pathology. We apply the same tools to KL grading, compare three score functions on one model, and check the coverage both with the calibration data a served system actually has and with data that were never touched.
+
+\subsection{Engineering practice for served models}
+Outside the research literature, practitioner guidance on serving a model makes several of the same points in operational terms. One engineering guide advises validating and bounding every input (file size, image format, tensor shape), loading the model once and warming it before traffic arrives, exposing separate liveness and readiness checks, and returning the model version with every response so that a prediction can be traced~\cite{civoraserve}; a companion guide warns that accuracy misleads when classes are imbalanced and that deployment is where monitoring starts~\cite{civoraml}. For healthcare and civic software the same author lists data minimisation, access logging and keeping real patient data out of development among the baseline rules, and asks for labels in plain words and interfaces that tolerate poor connections~\cite{civoracivic}; the stated reason is that errors in health and public-service systems affect people directly and that such users need software that is simple and reliable rather than clever~\cite{civorafounding}. These pages are published by Civora~Nexus, a company founded in July~2024 that builds civic, healthcare and education platforms and trains students through project work~\cite{civorawhatis}; its founder, who mentors student developers~\cite{civorawho}, gave technical guidance to this project (see the Acknowledgment). We cite them as statements of practice that shaped the served system, not as evidence for any result.
+
+\subsection{Out-of-distribution inputs and ensembles}
+Detecting inputs unlike the training data is surveyed by Yang~\emph{et~al.}~\cite{yang2024oodsurvey}. Distance-based detectors score an input by how far its features lie from the training features, either under a class-conditional Gaussian model~\cite{lee2018mahalanobis} or, without distributional assumptions, by the distance to its nearest training neighbours~\cite{sun2022knnood}; a medical benchmark found that no single detector handles every kind of out-of-distribution image and that images of the wrong anatomy are easier to catch than subtler shifts~\cite{cao2020medood}. Our scope gate is a nearest-neighbour detector of the second kind, and our layer-by-layer results agree with that benchmark's conclusion. Deep ensembles improve both accuracy and uncertainty estimates~\cite{lakshminarayanan2017ensembles} and remain the strongest simple baseline under dataset shift~\cite{ovadia2019shift}; choosing ensemble members greedily on held-out data goes back to Caruana~\emph{et~al.}~\cite{caruana2004selection}, who already warned that the selection overfits small hillclimbing sets. We quantify that warning for a validation split of 826 radiographs.
+
+\section{System and Data}
+\label{sec:system}
+\subsection{Base pipeline}
+The base system~\cite{orthoscan2026} preprocesses a radiograph (border crop, contrast-limited equalisation, edge-preserving denoising, letterboxing), routes it with a MobileNetV3-small classifier~\cite{howard2019mobilenetv3} to the knee or the spine branch, and returns a KL grade or a Cobb severity band with a Grad-CAM explanation~\cite{selvaraju2017gradcam}. The spine branch is a ResNet-50~\cite{he2016resnet} with a four-way band head and an angle-regression head; a separate DenseNet-121~\cite{huang2017densenet} separates normal, scoliotic and spondylolisthetic real films. The service is a FastAPI application backed by PostgreSQL; in line with the practice summarised above~\cite{civoraserve}, all networks are loaded and warmed at start-up, a readiness endpoint reports whether the models and the database answer, and every stored report carries the checkpoints that produced it.
+
+\subsection{Datasets}
+Table~\ref{tab:data} lists the data. K1 is the KL-graded knee set of Chen~\emph{et~al.}~\cite{chen2018data} with its published split; S1 is a set of real spinal radiographs with class labels only~\cite{fraiwan2022data}; S2 is the synthetic Spinal-AI2024 set with exact Cobb angles~\cite{curvnet2025}. All splits are those of the companion manuscript. New in this work is W, a test set of web images collected from Wikimedia Commons by category with a script, reviewed by eye, and reduced to 484 freely licensed images after 49 mislabelled or duplicate files were removed: 425 are out of scope (photographs, documents and screenshots, MRI and CT slices, lateral spine radiographs, and radiographs of seven other body regions) and 59 are in scope (23 frontal spine and 36 knee radiographs, the latter in any view). No image of W was used to train or calibrate the grading networks, the router, the scope gate or the spinal-column locator; its role in fitting the describer is treated in Section~\ref{sec:refusal-protocol}.
+
+\begin{table}[t]
+\caption{Data used. Counts are images.}
+\label{tab:data}
+\centering
+\small
+\resizebox{\columnwidth}{!}{\begin{tabular}{@{}llrp{3.6cm}@{}}
+\toprule
+ID & Content & $n$ & Role in this paper \\
+\midrule
+K1 & Knee crops, KL~0--4~\cite{chen2018data} & 8,260 & train 5,778; validation 826 (all choices); test 1,656 (scored once) \\
+S1 & Real spine films, 3 classes~\cite{fraiwan2022data} & 338 & five-fold test predictions \\
+S2 & Synthetic spine films, Cobb angles~\cite{curvnet2025} & 20,000 & validation 4,000 (margins); test 4,000 \\
+W & Web images, 13 kinds & 484 & refusal test only: 425 out of scope, 59 in scope \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\subsection{Additional knee networks}
+The nine knee networks of the companion manuscript were trained at the native crop size of 224~pixels. We add six trained at 384~pixels, on the grounds that osteophytes and joint-space width are fine detail: two seeds of ConvNeXt-Tiny~\cite{liu2022convnext}, a third ConvNeXt-Tiny with a distance-weighted ordinal penalty (weight 0.25), one ConvNeXt-Small, one EfficientNetV2-S~\cite{tan2021efficientnetv2} and one DenseNet-121. All six use the configuration that the earlier ablation favoured---a class-balanced sampler without loss re-weighting---with label smoothing of 0.1~\cite{szegedy2016inception}, an exponential moving average of the weights (decay 0.999), mixed precision, mirrored test-time averaging, at most 30 epochs with early stopping (patience 8), and the checkpoint chosen by validation accuracy. Each run stores its validation and test probabilities for every image, which is all that the analyses below require; none of them trains anything further.
+
+\subsection{The refusal cascade}
+\label{sec:cascade}
+Fig.~\ref{fig:cascade} shows the checks an upload passes before it is graded. Each can end the request with an HTTP~422 response that names the reason in plain words~\cite{civoracivic}; nothing is graded or stored in that case.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.96\textwidth]{fig_refusal_cascade.pdf}
+\caption{The refusal cascade of the served system. Every check can stop the request with a reason; only an upload that passes all of them is graded, and the report then carries the abstention signals studied in Section~\ref{sec:methods}.}
+\label{fig:cascade}
+\end{figure*}
+
+\emph{Readability and panel count.} Files that are too small, blank, nearly black or washed out are refused as unreadable, and an image that contains several radiographs side by side is refused with each usable panel offered as a crop.
+
+\emph{Scope gate.} The image is embedded twice, by the pooled features of the trained router and by an ImageNet-pretrained MobileNetV3-small, and each unit-normalised embedding is compared with a bank of 4,338 in-scope radiographs (2,000 K1 training crops, 2,000 S2 training images and the 338 S1 films). The Euclidean distance to the nearest bank image is divided by a threshold specific to the group that image belongs to, namely the 99.5th percentile of the same distance over held-out in-scope images (1,200 K1 validation and test crops, 800 S2 test images, leave-one-out for S1). The two ratios are averaged and the upload is refused when the mean exceeds one. This is deep nearest-neighbour detection~\cite{sun2022knnood} with two feature spaces; no out-of-scope image is used to fit it, so it is not tuned to any particular kind of wrong input. By construction it accepts 99.5--99.7\% of the held-out in-scope images.
+
+\emph{Describer.} A multinomial logistic regression on unit-normalised ConvNeXt-Tiny features names the image as one of 13 kinds (two in scope, lateral spine, seven other body regions, MRI/CT, photograph, document). It was fitted on W together with 380 project radiographs. It words the refusal message when its confidence is at least 0.55, and it vetoes an image that the gate accepted when it is at least 0.80 confident that the image is out of scope or that it contradicts the routed region.
+
+\emph{Router agreement.} The request is refused as region-uncertain when the router and the nearest bank image disagree about the body region.
+
+\emph{Spinal-column check.} For spine images a small segmentation network (MobileNetV3 encoder with a feature-pyramid decoder~\cite{lin2017fpn}) trained on the vertebra outlines of S2 must find a vertebral column; otherwise the request is refused as ``spine not visible''.
+
+Because real knee films usually show both knees while the networks were trained on single-joint crops, the knee path also searches the film with a sliding window scored by the scope gate: one accepted window is cropped and graded with a note, two are offered to the user as a choice.
+
+\section{Methods}
+\label{sec:methods}
+\subsection{Ensemble selection and its stability}
+Let $p_m(x)$ be the probability vector of network $m$ and $\bar p_S(x)$ the mean over a set $S$. The served ensemble is chosen by greedy forward selection on the K1 validation split: start from the network with the highest validation accuracy and repeatedly add the network that most increases the validation accuracy of $\bar p_S$, stopping when no addition helps~\cite{caruana2004selection}. Validation accuracy moves in steps of $1/826$, so candidates tie; the script that produced the served ensemble breaks ties by run name. We report (i) the served ensemble, (ii) the ensemble obtained with the other natural tie-break (prefer the candidate with the higher single-network validation accuracy), (iii) the pre-declared nine-network ensemble ENS-C of the companion manuscript, (iv) the soft vote of all fifteen networks, and (v) the distribution of test accuracy when the selection is repeated on 500 bootstrap resamples of the validation split. Accuracy differences on the test split are tested with the exact McNemar test~\cite{mcnemar1947}, and intervals are bootstrap percentile intervals over 2,000 resamples of the test images~\cite{efron1979bootstrap}. We report quadratic-weighted $\kappa$~\cite{cohen1968kappa}, the share of images graded to within one KL step ($\pm1$), the expected calibration error with 15 bins (ECE)~\cite{naeini2015ece,guo2017calibration} and the Brier score~\cite{brier1950}.
+
+\subsection{Temperature scaling}
+For each model a single temperature $T$ is fitted on the validation split by minimising the negative log-likelihood of $\operatorname{softmax}(\log \bar p / T)$~\cite{guo2017calibration}. $T>1$ flattens an over-confident model and $T<1$ sharpens an under-confident one.
+
+\subsection{Selective prediction}
+A confidence score $c(x)$ ranks the test images; a selective classifier grades $x$ only if $c(x)\ge\tau$. We compare the maximum probability, the margin between the two largest probabilities and one minus the normalised entropy. The threshold $\tau$ is the validation quantile that would keep a target fraction of validation images, so the coverage and accuracy reported on the test split are what a deployment that fixed $\tau$ in advance would have seen. We also report the area under the risk--coverage curve (AURC)~\cite{geifman2019aurc}, with the error rate (a random ranking) and the oracle ranking as reference points, and the rate of gross errors, predictions two or more grades from the truth. For the binary question ``radiographic OA present'' (KL~$\ge 2$) the score is $s(x)=\sum_{k\ge2}\bar p_k(x)$, the decision is $s\ge 0.5$ and the confidence is $\max(s,1-s)$.
+
+\subsection{Conformal grade sets}
+With the validation split as calibration data $\{(x_i,y_i)\}_{i=1}^{n}$, a score function $s(x,y)$ and a target miscoverage $\alpha$, split-conformal prediction computes $\hat q$, the $\lceil (n+1)(1-\alpha)\rceil/n$ empirical quantile of the calibration scores, and returns $C(x)=\{k: s(x,k)\le\hat q\}$. We compare three scores.
+\emph{LAC}~\cite{sadinle2019lac}: $s(x,y)=1-\bar p_y(x)$.
+\emph{APS}~\cite{romano2020aps}: grades are ordered by decreasing probability and $s(x,y)$ is the probability mass ranked before $y$ plus $u\,\bar p_y(x)$ with $u\sim\mathcal U(0,1)$.
+\emph{Ordinal}: as APS, but the order is produced by growing a contiguous interval from the most probable grade, always adding the more probable neighbour, so every set is an interval on the KL scale; this is the construction of Lu~\emph{et~al.}~\cite{lu2022ordinalconformal} with the randomisation of~\cite{romano2020aps}. For APS and Ordinal the most probable grade is always kept, so no set is empty. The guarantee $\Pr\{y\in C(x)\}\ge 1-\alpha$ is marginal and assumes exchangeable calibration and test data. The validation split is not strictly exchangeable with the test split, because early stopping and ensemble selection looked at it. We therefore add a check that is free of this problem: the test split is divided at random into a calibration half and an evaluation half, 500 times, and coverage and set size are averaged.
+
+\subsection{Abstention signals for the spine branch}
+The spine network has two outputs, a band head and an angle head, and the band can be read from either. We test two signals that cost nothing at inference: whether the two heads name the same band, and the distance in degrees of the predicted angle from the nearest band boundary ($10^\circ$, $25^\circ$, $40^\circ$). The margin below which a case is passed is the quantile of that distance on the S2 validation split that keeps a target fraction. For the real films of S1 only pooled five-fold test predictions exist, so we report the errors that remain when the least confident cases are set aside, without a validated threshold.
+
+\subsection{Refusal protocol}
+\label{sec:refusal-protocol}
+Every image of W is sent through the same function that serves the API, with explanations switched off, in three configurations: (A) readability, panel count, scope gate and router agreement; (B) A plus the spinal-column check; (C) B plus the describer veto, which is the served configuration. An out-of-scope image that receives a grade is a false acceptance. The describer was fitted on W, so configuration C is optimistic for that one layer. We therefore add configuration C$^{\ast}$: the describer's linear layer is re-fitted five times, each time without one stratified fold of W, with the same features, regularisation, class weights and folds as the original fit, and the veto is applied to each image by the model that did not see it. An image is falsely accepted under C$^{\ast}$ if it is graded under B and not vetoed out of fold. To measure the cost on the project's own data we also run the served configuration over 500 K1 test crops, 400 S2 validation images and the 338 S1 films.
+
+\section{Results}
+\label{sec:results}
+\subsection{Higher-resolution networks and the served ensemble}
+Table~\ref{tab:ensembles} gives the six new networks and the ensembles. Every 384-pixel network is better than every 224-pixel one: test accuracy rises from 0.57--0.65 to 0.67--0.69 and $\kappa_w$ from 0.78--0.82 to 0.82--0.84. The four architectures are indistinguishable from one another within a single seed.
+
+\begin{table}[t]
+\caption{Knee KL grading on the K1 test split ($n=1{,}656$). Val.: validation accuracy, the only quantity used for choices. CI: bootstrap 95\% interval. $p$: exact McNemar test against the served ensemble.}
+\label{tab:ensembles}
+\centering
+\small
+\resizebox{\columnwidth}{!}{\begin{tabular}{@{}lccccccc@{}}
+\toprule
+Model & Val. & Acc.\ [95\% CI] & Bal. & $\kappa_w$ & $\pm1$ & ECE & $p$ \\
+\midrule
+\multicolumn{8}{@{}l}{\emph{New single networks, 384 px}} \\
+ConvNeXt-Tiny, seed 0 & .667 & .690 & .705 & .840 & .952 & .061 & \\
+ConvNeXt-Tiny, seed 1 & .666 & .682 & .703 & .836 & .955 & .032 & \\
+ConvNeXt-Tiny, ordinal penalty & .665 & .670 & .681 & .826 & .946 & .120 & \\
+ConvNeXt-Small & .667 & .687 & .705 & .840 & .957 & .074 & \\
+EfficientNetV2-S & .665 & .691 & .704 & .842 & .952 & .031 & \\
+DenseNet-121 (best on validation) & .671 & .678 [.655, .700] & .685 & .824 & .943 & .040 & .11 \\
+\midrule
+\multicolumn{8}{@{}l}{\emph{Reference and ensembles}} \\
+DenseNet-121, 224 px~\cite{orthoscan2026} & .594 & .626 [.603, .649] & .674 & .789 & .937 & .106 & $<10^{-6}$ \\
+ENS-C: 9 networks, pre-declared~\cite{orthoscan2026} & .653 & .676 [.654, .699] & \textbf{.710} & .836 & .954 & .064 & .16 \\
+All 15 networks & .667 & .689 [.667, .710] & .702 & .847 & \textbf{.958} & .059 & .94 \\
+Validation-selected, 3 networks (served) & .680 & .690 [.667, .712] & .697 & .831 & .941 & .038 & -- \\
+Same rule, other tie-break, 5 networks & \textbf{.683} & \textbf{.697} & .705 & \textbf{.848} & \textbf{.958} & \textbf{.030} & .41 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+Greedy selection picks three networks: the 384-pixel DenseNet-121, the 224-pixel DenseNet-121 trained with plain cross-entropy, and EfficientNetV2-S. Their soft vote reaches 69.0\% accuracy (95\% CI 66.7--71.2\%) and is the best-calibrated ensemble in the table. Three observations qualify this result.
+
+First, the gain over what was already available is modest and not significant. Against the single 224-pixel network the improvement is beyond doubt (258 images corrected against 151 lost, $p<10^{-6}$). Against the pre-declared ENS-C it is 1.4 points with $p=0.16$, against the best single 384-pixel network 1.3 points with $p=0.11$, and against the plain soft vote of all fifteen networks nothing at all ($p=0.94$). What selection buys is cost: three forward passes instead of nine or fifteen for the same accuracy. It also gives something up, since ENS-C keeps the higher balanced accuracy (0.710 against 0.697) and the fifteen-network vote the higher $\kappa_w$ and within-one-grade rate; a selection driven by plain accuracy favours the majority grade.
+
+Second, the identity of the ensemble is arbitrary. In the second greedy step several candidates tie on validation accuracy; preferring the candidate with the better individual validation score instead of the alphabetically last run name yields a five-network ensemble that shares only its first member with the served one. On the test split it is nominally better on every metric (69.7\% accuracy, $\kappa_w$ 0.848), though not significantly ($p=0.41$).
+
+Third, the accuracy is stable even though the membership is not. Over 500 bootstrap resamples of the validation split the selected ensemble has between one and seven members (mean 2.7), and no network is chosen in more than 40\% of resamples. Yet the test accuracy of whatever is selected has a mean of 68.8\% with a standard deviation of 0.7 points (5th--95th percentile 67.8--70.1\%); it falls below ENS-C in 2.6\% of resamples and below the best single network in 4.4\%. Validation-based selection from this pool is therefore safe to use and unsafe to interpret: the statement ``these three networks are the best combination'' is not supported, the statement ``a selected ensemble reaches about 69\%'' is.
+
+\subsection{Calibration}
+The single 224-pixel network is over-confident ($T=1.39$; ECE 0.106 before and 0.043 after scaling). The ensembles err in the other direction, because averaging flattens the probabilities: ENS-C needs $T=0.77$ (ECE 0.064 to 0.033) and the fifteen-network vote $T=0.76$ (0.059 to 0.034). The selected three-network ensemble is close to calibrated as trained ($T=0.89$; ECE 0.038 to 0.037, negative log-likelihood 0.714 to 0.706; Fig.~\ref{fig:reliability}), as is the 384-pixel DenseNet-121 ($T=1.00$). A fixed habit of ``soften the probabilities'' would thus have made the ensembles worse. Temperature scaling does not change the ranking of images by maximum probability, so the selective results below are unaffected by it.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_reliability_temperature.pdf}
+\caption{Reliability of the served knee ensemble on the K1 test split before and after temperature scaling (bins with at least 15 images).}
+\label{fig:reliability}
+\end{figure}
+
+\subsection{Selective prediction for the knee grade}
+Fig.~\ref{fig:riskcov} shows the risk--coverage curves and Table~\ref{tab:selective} the operating points obtained with thresholds fixed on the validation split. The realised coverage is within two points of the target in every case, so the thresholds transfer. Passing the least confident fifth of test knees raises exact-grade accuracy from 69.0\% to 77.3\% (95\% CI 74.9--79.6\%) and lowers the gross-error rate from 5.9\% to 3.7\%; grading only the more confident half gives 87.4\% with 1.5\% gross errors. The images that are passed are the ones the model gets wrong: at 80\% target coverage the accuracy on the rejected fifth is 37.2\%.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.92\columnwidth]{fig_risk_coverage.pdf}
+\caption{Risk--coverage curves on the K1 test split. Images are ranked by confidence and the error among the most confident fraction is plotted. The oracle ranks all correct predictions first.}
+\label{fig:riskcov}
+\end{figure}
+
+\begin{table}[t]
+\caption{Abstention with thresholds fixed on the validation split (served ensemble, confidence = maximum probability). Cov.: fraction of the 1,656 test images graded. Gross: error of two or more grades.}
+\label{tab:selective}
+\centering
+\small
+\resizebox{\columnwidth}{!}{\begin{tabular}{@{}lccccccccc@{}}
+\toprule
+ & \multicolumn{4}{c}{KL grade (5 classes)} & & \multicolumn{4}{c}{OA present (KL $\ge$ 2)} \\
+\cmidrule{2-5}\cmidrule{7-10}
+Target & Cov. & Acc.\ [95\% CI] & $\pm1$ & Gross & & Cov. & Acc. & Sens. & Spec. \\
+\midrule
+100\% & 1.000 & .690 [.667, .712] & .941 & .059 & & 1.000 & .865 & .785 & .927 \\
+90\% & .904 & .725 [.703, .746] & .953 & .047 & & .876 & .909 & .834 & .963 \\
+80\% & .794 & .773 [.749, .796] & .963 & .037 & & .787 & .930 & .862 & .979 \\
+70\% & .716 & .798 [.776, .820] & .968 & .032 & & .715 & .948 & .893 & .986 \\
+50\% & .517 & .874 [.851, .896] & .985 & .015 & & -- & -- & -- & -- \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+Abstention is not spread evenly over the grades. At the 80\% operating point the system passes 37\% of true KL~1 knees and 28\% of KL~2, but 15\% of KL~0, 4\% of KL~3 and none of the 51 KL~4 knees; at 50\% it passes 78\% of KL~1. The model is, in other words, least willing to commit exactly where the scale is defined by ``doubtful'' and ``possible'' findings and where expert agreement is lowest~\cite{tiulpin2018}, and it almost never withholds a severe grade. For a triage tool that is the useful direction.
+
+The three confidence scores are equivalent in practice (AURC 0.132 for maximum probability, 0.134 for margin and for entropy), and all are far from the oracle (0.054) and far better than no ranking (0.310). The model matters more than the score: with the same score the AURC is 0.251 for the single 224-pixel network, 0.160 for ENS-C and 0.151 for the best single 384-pixel network. The selected ensemble is thus better than ENS-C at knowing when it is wrong by a wider margin than it is better at being right.
+
+For the binary decision the full-coverage accuracy is 86.5\% (95\% CI 84.8--88.1\%; sensitivity 0.785, specificity 0.927, area under the ROC curve 0.940). Passing about a fifth of the knees (realised coverage 78.7\%) gives 93.0\% accuracy with sensitivity 0.862 and specificity 0.979. The sensitivity remains the weaker side at every operating point: the residual errors are KL~2 knees called KL~1, the boundary on which the binary decision rests.
+
+\subsection{Conformal grade sets}
+Table~\ref{tab:conformal} and Fig.~\ref{fig:conformal} summarise the grade sets. With the validation split as calibration data all three scores reach their targets on the test split, slightly conservatively: at a 90\% target LAC covers 91.9\% of test knees with 1.76 grades per set, and 38\% of the sets contain a single grade. When the set is a single grade that grade is correct for 91.3\% of the images; when it holds two or more, the most probable grade is correct for only 55.2\%. Set size is therefore a usable three-way triage signal---one grade, two adjacent grades, or ``uncertain''---with a stated error budget.
+
+\begin{table}[t]
+\caption{Split-conformal grade sets for the served ensemble on the K1 test split, calibrated on the validation split. Single: sets with one grade. Contig.: sets that are an interval on the KL scale. Last column: mean coverage over 500 random calibration/evaluation halves of the test split.}
+\label{tab:conformal}
+\centering
+\small
+\resizebox{\columnwidth}{!}{\begin{tabular}{@{}llccccc@{}}
+\toprule
+Target & Score & Coverage & Mean size & Single & Contig. & Test-split check \\
+\midrule
+80\% & LAC & .828 & 1.37 & .643 & .981 & .803 \\
+ & APS & .851 & 1.52 & .530 & .969 & .839 \\
+ & Ordinal & .853 & 1.52 & .531 & 1.000 & .840 \\
+\midrule
+90\% & LAC & .919 & 1.76 & .383 & .989 & .903 \\
+ & APS & .925 & 1.89 & .316 & .981 & .910 \\
+ & Ordinal & .928 & 1.90 & .314 & 1.000 & .911 \\
+\midrule
+95\% & LAC & .965 & 2.12 & .224 & .998 & .953 \\
+ & APS & .962 & 2.22 & .168 & .992 & .953 \\
+ & Ordinal & .964 & 2.21 & .174 & 1.000 & .953 \\
+\midrule
+90\% & LAC, single 224-px network & .912 & 2.94 & .123 & .286 & -- \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_conformal.pdf}
+\caption{Conformal grade sets on the K1 test split. Left: size of the ordinal sets at a 90\% target by true grade. Right: achieved against target coverage for the three scores (dotted: identity).}
+\label{fig:conformal}
+\end{figure}
+
+LAC gives the smallest sets, as its theory predicts~\cite{sadinle2019lac}, and for this ensemble 98.9\% of its sets are contiguous without being asked to be. The ordinal construction guarantees contiguity at the price of sets about 0.14 grades larger at the 90\% target. That guarantee matters more for a weaker model: for the single 224-pixel network, LAC sets at the same target hold 2.94 grades on average and only 28.6\% of them are contiguous---a set such as \{KL~0, KL~2, KL~4\} is valid and useless---whereas the ordinal sets hold 2.64 grades and are intervals. Conformal sets also expose model quality in a unit a clinician can read: the better ensemble needs 1.76 grades to be right nine times in ten, the weaker network almost three.
+
+Two limits of the guarantee are visible. It is marginal: at the 90\% target the per-grade coverage of the LAC sets is 0.98 for KL~0 but 0.88 for KL~1 and 0.84 for KL~2, so the grades that most need the hedge receive less of it than the nominal level. And the over-coverage seen with validation calibration (91.9\% instead of 90\%) is an accident of this split rather than a property: in the exchangeable check on the test split the coverage of LAC is 80.3\%, 90.3\% and 95.3\% at the three targets, as the theory says, with a standard deviation of 1.0--1.9 points across the random halves. A deployment that calibrates on its validation split inherits whatever difference there is between that split and the cases it meets; here the difference happened to err on the safe side.
+
+\subsection{Abstention signals for the spine branch}
+On the 4,000 S2 test images the band read from the regressed angle is correct for 86.6\%. Band head and angle head name the same band for 78.8\% of the images; the band is correct for 90.2\% of those and for 73.1\% of the remainder. The distance to the nearest band boundary is the stronger signal. With the margin set on the validation split to keep 90\%, 80\% and 70\% of the images ($0.66^\circ$, $1.37^\circ$ and $2.15^\circ$), the realised coverage is 90.6\%, 80.3\% and 70.8\% and the band accuracy 89.9\%, 93.5\% and 95.7\%; the band is correct for only 54.1\% of the images set aside at the first margin, which is close to a coin toss between two adjacent bands. Requiring both head agreement and the $1.37^\circ$ margin keeps 69.8\% of the images at 95.1\% accuracy, no better than the margin alone at similar coverage, so the two signals are largely redundant. The practical reading is simple: a predicted angle within about a degree and a half of $10^\circ$, $25^\circ$ or $40^\circ$ should be reported as ``on the boundary between'' two bands. S2 is synthetic, and these margins should not be transferred to clinical films without re-estimation.
+
+On the 338 real films of S1 the detector makes 14 errors over the pooled test folds. Setting aside the least confident 5\%, 10\% and 20\% of films leaves 11, 8 and 5 errors among the 321, 304 and 270 that remain (AURC 0.016). The ranking is informative but the counts are small and no threshold was validated.
+
+\subsection{What each refusal layer contributes}
+Table~\ref{tab:refusal} counts the out-of-scope images of W that still receive a grade. The scope gate with the readability checks (configuration A) refuses 373 of 425 and grades 52. The failures are structured: 27 of the 37 lateral spine radiographs pass, because a lateral view lies close to the frontal spine films in both feature spaces, as do 9 of 53 MRI and CT slices and 14 of 163 radiographs of other body regions; all 52 are graded as spines. A nearest-neighbour detector fitted without any out-of-scope data is thus good at rejecting what is far from the training images and poor at rejecting what is near them but wrong, as reported for medical detectors in general~\cite{cao2020medood}.
+
+\begin{table}[t]
+\caption{Out-of-scope web images that are still graded (false acceptances), by refusal configuration. A: readability, panel count, scope gate, router agreement. B: A + spinal-column check. C: B + describer veto (served). C$^{\ast}$: as C with the describer re-fitted out of fold.}
+\label{tab:refusal}
+\centering
+\small
+\resizebox{\columnwidth}{!}{\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Image kind & $n$ & A & B & C & C$^{\ast}$ \\
+\midrule
+Photographs & 117 & 2 & 1 & 0 & 1 \\
+Documents, charts, screenshots & 55 & 0 & 0 & 0 & 0 \\
+MRI and CT slices & 53 & 9 & 3 & 0 & 0 \\
+Lateral spine radiographs & 37 & 27 & 25 & 0 & 5 \\
+Radiographs of seven other body regions & 163 & 14 & 6 & 0 & 4 \\
+\midrule
+All out-of-scope images & 425 & 52 & 35 & 0 & 10 \\
+Share refused & & 87.8\% & 91.8\% & 100\% & 97.6\% \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+The spinal-column check (configuration B) removes 17 of the 52, chiefly MRI and CT slices and radiographs of hands, feet and shoulders in which no vertebral column can be traced, and leaves 35. It barely helps with lateral spine films (25 of 27 remain), which do contain a column. The describer veto (configuration C) removes all 35, so the served system grades none of the 425 images. That figure flatters the describer, which was fitted on these images. Re-fitted out of fold (C$^{\ast}$), it still vetoes 25 of the 35 but lets 10 through: five lateral spine films, four radiographs of other regions (chest, foot, pelvis and skull) and one picture from the photograph category. In every one of these the out-of-fold describer either named the image correctly with a confidence below the 0.80 veto level or, once, mistook a pelvis for a frontal spine. Our estimate of the false-acceptance rate of the complete cascade on images of these kinds is therefore 10 in 425 (2.4\%) and not zero, and lateral spine radiographs remain the weakest point (5 of 37). The out-of-fold describer reproduces the cross-validated naming accuracy stored with the served one (89.9\% for the exact kind, 94.6\% for the category), which confirms that the re-fit matches the original procedure.
+
+\textbf{What the refusals cost.} A cascade that turns away wrong inputs is useful only if the right ones still pass, so we sent the project's own held-out radiographs through the served configuration. All 500 sampled K1 test crops were graded as knees (345 of them, 69.0\%, with the exact grade, the accuracy of Table~\ref{tab:ensembles}), and 398 of 400 S2 validation films were graded as spines, the other two being refused as unclear. Real spine films fared worse. Of the 338 S1 films 301 were graded and 37 (10.9\%) refused: 27 because no vertebral column was located, 9 because the checks disagreed about the body region and one as a non-frontal view. The scope gate cannot be the cause, since every S1 film is in its bank; the cost comes from the layers added after it, and above all from a column check trained on synthetic films only. It is also unevenly spread: 3 of 71 normal films and 10 of 188 scoliosis films were refused, but 24 of 79 spondylolisthesis films. The first eight refused films of that class, which we looked at, are all lateral lumbar views, the kind of film the system is built to turn away; S1 does not label the view, so we count every refusal as cost, and we note that the three-class accuracy reported for S1 describes the classifier on all 338 films and not the served system. Web radiographs, which resemble none of the training sets, are harder still. Of the 23 frontal spine films in W, 12 were graded and 11 refused (5 as unclear, 3 as multi-panel, 2 as unsupported anatomy, 1 as region-uncertain). Of the 36 knee films 8 were graded, 5 of them after the automatic crop; 21 were returned with a request to choose one knee, 3 as multi-panel, 3 as unclear and 1 as unsupported anatomy, and 22 of these 28 refusals carried a suggested crop that the user can accept with one click. These counts are identical in configurations A, B and C: on web films the column check and the describer refused nothing that the earlier checks had passed.
+
+\section{Discussion}
+\label{sec:discussion}
+\textbf{Three kinds of ``no''.} The results separate three situations that a single confidence number conflates. An image of the wrong kind is a matter for the input cascade, and the softmax of the grading network has no part in it: the 52 images that passed the scope gate were all graded as spines, with ordinary-looking scores. A gradable image with an ambiguous grade is a matter for the threshold or the grade set, and here the model's own probabilities are informative: they concentrate abstention on KL~1 and KL~2 and on band boundaries. And a claim about which model is best is a matter for the selection procedure, where the honest answer on 826 validation images is that the pool of candidates determines the accuracy and chance determines the members.
+
+\textbf{What to show a clinician.} We would not show all of these signals at once. For the knee the grade set at a 90\% target summarises the others: a single grade can be reported as such, a pair of adjacent grades as ``between KL~1 and KL~2'', and a wider set as a request for a human read. For the binary OA decision the threshold of Table~\ref{tab:selective} gives a referral rule with a measured trade-off: about one knee in five is passed and the remaining decisions are right 93 times in 100. For the spine a boundary note replaces a false precision. Whether clinicians act better on sets than on point grades is an empirical question that this paper does not answer.
+
+\textbf{Layered refusal.} No single input check was sufficient, and the added layers were not free: on real spine films they refused about one image in nine, two thirds of them from a single diagnostic class. The layers also differ in kind. The scope gate and the column check use no out-of-scope data and so make no assumption about what wrong inputs look like; the describer is a supervised classifier of wrong inputs and is only as good as its 13 categories. We consider that asymmetry worth keeping: the unsupervised layers bound the damage from image kinds nobody thought of, and the supervised layer handles the kinds that are near the training data and common in practice, lateral spine films above all.
+
+\subsection{Limitations}
+All knee results come from one cohort and one published split; thresholds, temperatures and conformal quantiles were fitted on a validation split of 826 images that early stopping and model selection had already used, and we showed that the resulting over-coverage is not guaranteed. The ensembles were selected on accuracy, which costs balanced accuracy. The conformal guarantee is marginal, and coverage for KL~1 and KL~2 is below the nominal level. The web set is small (14 to 118 images per kind), was collected from a single source, contains few radiographs with implants, casts or paediatric anatomy, and its labels are ours; a refusal rate on it is not a clinical false-acceptance rate. The describer saw these images, and the out-of-fold analysis corrects for that only for the describer's linear layer. In-scope refusals were measured on project data that the scope gate had partly seen and on 59 web radiographs. The spine margins come from synthetic films. No reader study was carried out, so the effect of abstention and grade sets on clinical decisions is unmeasured, and the system remains screening support that requires confirmation by a qualified reader.
+
+\section{Conclusion}
+We examined when a served radiograph-grading system should decline to answer. Retraining the knee branch at higher resolution and selecting an ensemble on validation data gave 69.0\% five-class accuracy, a gain over the earlier nine-network ensemble that is not statistically significant and a membership that depends on a tie-break, although the accuracy of the selection is stable under resampling. Allowing the system to pass a fifth of the knees raised exact-grade accuracy to 77.3\% and the accuracy of the OA decision to 93.0\%, with abstention concentrated on the two grades on which readers disagree. Conformal grade sets delivered their nominal coverage with fewer than two grades per set, exposed model quality in clinically readable units, and under-covered the middle grades. For the spine a margin of about $1.4^\circ$ around the band boundaries separated band assignments that are right 93.5\% of the time from those that are barely better than chance. An unsupervised scope gate alone graded 52 of 425 out-of-scope web images; the full cascade graded none of them, and ten when its supervised layer was re-fitted out of fold. That protection is paid for on real spine films, 10.9\% of which the cascade refused. The next steps are those the limitations name: external knee and spine data to test whether thresholds and quantiles transfer, class-conditional conformal calibration for the middle grades, a larger and independently labelled refusal set, and a reader study of whether a system that sometimes says ``I do not know'' is trusted more when it does answer.
+
+\section*{Code and Data Availability}
+K1, S1 and S2 are public. The list of web images in W with their Wikimedia Commons sources, the per-image validation and test probabilities of all fifteen knee networks, the per-image outcomes of every refusal configuration and the scripts that produce each number, table and figure of this paper will be shared by the authors when asked.
+
+\section*{Acknowledgment}
+A generative AI tool, Claude (Anthropic), helped to prepare the analysis scripts and to draft and revise the wording of this paper. Every script was executed, and every reported number checked against its output, under the authors' supervision; responsibility for the content rests with the authors alone. References~\cite{civoraserve,civoraml,civoracivic,civorafounding,civorawhatis,civorawho} are self-published web pages of an organisation, and of its founder, connected with this work through technical guidance of the project; they are cited as descriptions of engineering practice only.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
